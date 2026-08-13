@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smartwdriver-viewer"
+version = "0.2.0"
+description = "Offline wardriving map viewer for SmartWDriver"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pandas",
+    "Pillow",
+    "requests",
+    "tkintermapview",
+]
+
+[project.scripts]
+smartwdriver-viewer = "smartwdriver_viewer.app:main"
+
+[tool.setuptools.packages.find]
+where = ["."]

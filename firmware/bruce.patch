@@ -1,0 +1,1042 @@
+diff --git a/src/core/configPins.cpp b/src/core/configPins.cpp
+index bffe434..f4ceff7 100644
+--- a/src/core/configPins.cpp
++++ b/src/core/configPins.cpp
+@@ -125,6 +125,11 @@ void BruceConfigPins::fromJson(JsonObject obj) {
+         log_e("Fail");
+     }
+ 
++    if (!root["gpsSource"].isNull()) {
++        gpsSource = static_cast<GpsSource>(root["gpsSource"].as<int>());
++    }
++    validateGpsSourceValue();
++
+     if (!root["CC1101_Pins"].isNull()) {
+         SPIPins def = CC1101_bus;
+         CC1101_bus.fromJson(root["CC1101_Pins"].as<JsonObject>());
+@@ -254,6 +259,7 @@ void BruceConfigPins::toJson(JsonObject obj) const {
+     root["bleName"] = bleName;
+     root["rfidModule"] = rfidModule;
+     root["gpsBaudrate"] = gpsBaudrate;
++    root["gpsSource"] = static_cast<int>(gpsSource);
+     root["iButton"] = iButton;
+ 
+     JsonObject _CC1101 = root["CC1101_Pins"].to<JsonObject>();
+@@ -583,3 +589,13 @@ void BruceConfigPins::validateGpsBaudrateValue() {
+         gpsBaudrate != 115200)
+         gpsBaudrate = 9600;
+ }
++
++void BruceConfigPins::setGpsSource(GpsSource value) {
++    gpsSource = value;
++    validateGpsSourceValue();
++    saveFile();
++}
++
++void BruceConfigPins::validateGpsSourceValue() {
++    if (gpsSource != GPS_SOURCE_UART && gpsSource != GPS_SOURCE_BLE) gpsSource = GPS_SOURCE_UART;
++}
+diff --git a/src/core/configPins.h b/src/core/configPins.h
+index d1a3650..fdd1e25 100644
+--- a/src/core/configPins.h
++++ b/src/core/configPins.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "modules/gps/gps_feed.h"
+ #include "pins_arduino.h"
+ #include <Arduino.h>
+ #include <ArduinoJson.h>
+@@ -240,6 +241,7 @@ public:
+ 
+     // GPS
+     int gpsBaudrate = 9600;
++    GpsSource gpsSource = GPS_SOURCE_UART;
+ 
+     /////////////////////////////////////////////////////////////////////////////////////
+     // Constructor
+@@ -305,4 +307,6 @@ public:
+     // GPS
+     void setGpsBaudrate(int value);
+     void validateGpsBaudrateValue();
++    void setGpsSource(GpsSource value);
++    void validateGpsSourceValue();
+ };
+diff --git a/src/core/menu_items/GpsMenu.cpp b/src/core/menu_items/GpsMenu.cpp
+index dabed5d..e6f9733 100644
+--- a/src/core/menu_items/GpsMenu.cpp
++++ b/src/core/menu_items/GpsMenu.cpp
+@@ -16,7 +16,8 @@ void GpsMenu::optionsMenu() {
+     };
+     addOptionToMainMenu();
+ 
+-    String txt = "GPS (" + String(bruceConfigPins.gpsBaudrate) + " bps)";
++    String txt = "GPS (" + String(bruceConfigPins.gpsBaudrate) + " bps" +
++                 String(bruceConfigPins.gpsSource == GPS_SOURCE_BLE ? ", BLE" : "") + ")";
+     loopOptions(options, MENU_TYPE_SUBMENU, txt.c_str());
+ }
+ 
+@@ -33,6 +34,7 @@ void GpsMenu::wardrivingMenu() {
+ void GpsMenu::configMenu() {
+     options = {
+         {"Baudrate", setGpsBaudrateMenu                                 },
++        {"GPS Source", setGpsSourceMenu                                },
+         {"GPS Pins", [=]() { setUARTPinsMenu(bruceConfigPins.gps_bus); }},
+         {"Back",     [this]() { optionsMenu(); }                        },
+     };
+diff --git a/src/core/menu_items/WifiMenu.cpp b/src/core/menu_items/WifiMenu.cpp
+index ddc0528..7046c91 100644
+--- a/src/core/menu_items/WifiMenu.cpp
++++ b/src/core/menu_items/WifiMenu.cpp
+@@ -50,8 +50,7 @@ void WifiMenu::optionsMenu() {
+         options = {
+             {"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)},
+             {"Start WiFi AP", [=]() {
+-                 wifiConnectMenu(WIFI_AP);
+-                 displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
++                 if (wifiConnectMenu(WIFI_AP)) displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
+              }},
+         };
+     }
+diff --git a/src/core/settings.cpp b/src/core/settings.cpp
+index aac16c0..d72fe00 100644
+--- a/src/core/settings.cpp
++++ b/src/core/settings.cpp
+@@ -1274,6 +1274,22 @@ void setGpsBaudrateMenu() {
+     loopOptions(options, bruceConfigPins.gpsBaudrate);
+ }
+ 
++void setGpsSourceMenu() {
++    options = {
++        {"UART",
++         [=]() { bruceConfigPins.setGpsSource(GPS_SOURCE_UART); },
++         bruceConfigPins.gpsSource == GPS_SOURCE_UART                                                                           },
++        {"BLE",
++         [=]() {
++             bruceConfigPins.setGpsSource(GPS_SOURCE_BLE);
++             setBLEAPI(true);
++         },
++         bruceConfigPins.gpsSource == GPS_SOURCE_BLE                                                                            },
++    };
++
++    loopOptions(options, bruceConfigPins.gpsSource);
++}
++
+ /*********************************************************************
+ **  Function: setWifiApSsidMenu
+ **  Handles Menu to set the WiFi AP SSID
+@@ -1669,6 +1685,12 @@ void setTheme() {
+ BLE_API bleApi;
+ static bool ble_api_enabled = false;
+ 
++void setBLEAPI(bool enable) {
++    if (enable != ble_api_enabled) enableBLEAPI();
++}
++
++bool isBLEAPIEnabled() { return ble_api_enabled; }
++
+ void enableBLEAPI() {
+     if (!ble_api_enabled) {
+         // displayWarning("BLE API require huge amount of RAM.");
+diff --git a/src/core/settings.h b/src/core/settings.h
+index 062f413..4470728 100644
+--- a/src/core/settings.h
++++ b/src/core/settings.h
+@@ -90,6 +90,10 @@ void setStartupApp();
+ 
+ void setGpsBaudrateMenu();
+ 
++void setGpsSourceMenu();
++void setBLEAPI(bool enable);
++bool isBLEAPIEnabled();
++
+ void setNetworkCredsMenu();
+ 
+ void setBadUSBBLEMenu();
+diff --git a/src/core/wifi/wifi_common.cpp b/src/core/wifi/wifi_common.cpp
+index 7d0c6eb..41f781f 100644
+--- a/src/core/wifi/wifi_common.cpp
++++ b/src/core/wifi/wifi_common.cpp
+@@ -26,29 +26,86 @@ esp_err_t wifiRawTx(wifi_interface_t ifx, const void *frame, int len, uint8_t re
+ }
+ 
+ void ensureWifiPlatform() {
+-    static bool netifInitialized = false;
+-    static bool eventLoopCreated = false;
+-    static portMUX_TYPE platformMux = portMUX_INITIALIZER_UNLOCKED;
+-
+-    portENTER_CRITICAL(&platformMux);
+-    bool needNetif = !netifInitialized;
+-    bool needLoop = !eventLoopCreated;
+-    portEXIT_CRITICAL(&platformMux);
+-
+-    if (needNetif) {
+-        ESP_ERROR_CHECK(esp_netif_init());
+-        portENTER_CRITICAL(&platformMux);
+-        netifInitialized = true;
+-        portEXIT_CRITICAL(&platformMux);
++    // Intentionally a no-op. Arduino's wifiLowLevelInit() (called from
++    // WiFi.mode()) owns esp_netif_init() + esp_event_loop_create_default() and
++    // creates the default wifi netifs. Calling esp_netif_init() here *before*
++    // WiFi.mode() made Network.begin() re-run it -> it must be called exactly
++    // once -> silent init failure -> WiFi.mode() returned false.
++}
++
++bool prepareWifiRadio() {
++    Serial.println("[WIFI] >>> prepareWifiRadio() START");
++    Serial.printf("[WIFI] psramFound() = %d\n", psramFound());
++
++    // WiFi.mode()/softAP() default to NVS (FLASH) storage. The tiny 24KB NVS
++    // partition fills up over hours of uptime (the persistent-clock task writes
++    // every 5 min), which makes esp_wifi_set_mode fail with
++    // ESP_ERR_NVS_NOT_ENOUGH_SPACE (0x1105) even though the mode is applied in
++    // RAM. Use RAM storage so WiFi never writes NVS. Must be set before the
++    // first esp_wifi_init (Arduino applies it inside wifiLowLevelInit).
++    WiFi.persistent(false);
++
++    if (psramFound()) {
++        Serial.println("[WIFI] PSRAM found, skipping BLE teardown");
++        return true;
+     }
+ 
+-    if (needLoop) {
+-        esp_err_t err = esp_event_loop_create_default();
+-        if (err != ESP_ERR_INVALID_STATE) { ESP_ERROR_CHECK(err); }
+-        portENTER_CRITICAL(&platformMux);
+-        eventLoopCreated = true;
+-        portEXIT_CRITICAL(&platformMux);
++    Serial.println("[WIFI] No PSRAM - need to handle BLE/WiFi coexistence");
++    
++#if !defined(LITE_VERSION)
++    Serial.printf("[WIFI] isBLEAPIEnabled() = %d\n", isBLEAPIEnabled());
++    if (isBLEAPIEnabled()) {
++        Serial.println("[WIFI] BLE API is active, WiFi requires it to be disabled");
++        Serial.println("[WIFI] Calling displayMessage() for BLE disable confirmation...");
++        int8_t choice = displayMessage(
++            "WiFi requires BLE off.\nDisable BLE API and start WiFi?",
++            "Cancel", nullptr, "Disable BLE", TFT_RED
++        );
++        Serial.printf("[WIFI] displayMessage returned: %d\n", choice);
++        if (choice != 2) {  // User cancelled (0 = Cancel, 2 = Disable BLE)
++            Serial.println("[WIFI] User cancelled BLE disable");
++            displayInfo("WiFi start cancelled");
++            return false;
++        }
++        Serial.println("[WIFI] stopping BLE API to free RAM");
++        displayWarning("Disabling BLE API...", true);
++        setBLEAPI(false);
++        vTaskDelay(pdMS_TO_TICKS(250));
++        Serial.println("[WIFI] setBLEAPI(false) completed");
++    } else {
++        Serial.println("[WIFI] BLE API not enabled, skipping setBLEAPI(false)");
+     }
++#endif
++
++    Serial.println("[WIFI] Calling stopBLEStack()...");
++    stopBLEStack();
++    Serial.println("[WIFI] stopBLEStack() completed");
++    vTaskDelay(pdMS_TO_TICKS(100));
++    Serial.println("[WIFI] Delay after stopBLEStack completed");
++
++    // Force clean radio reset through Arduino WiFi layer
++    // This ensures esp_wifi_deinit/init are called via Arduino's internal tracking
++    Serial.println("[WIFI] Forcing WiFi radio reset via WiFi.mode(WIFI_OFF)...");
++    if (!WiFi.mode(WIFI_OFF)) {
++        Serial.println("[WIFI] WARNING: WiFi.mode(WIFI_OFF) failed, continuing anyway");
++    } else {
++        Serial.println("[WIFI] WiFi.mode(WIFI_OFF) succeeded");
++    }
++    vTaskDelay(pdMS_TO_TICKS(100));
++
++    // On no-PSRAM boards, ensure we have enough DMA memory for WiFi
++    if (!radioHasMemForWifi()) {
++        Serial.println("[WIFI] ERROR: Not enough DMA memory for WiFi");
++        displayError("Low RAM: free BLE/SD first", true);
++        return false;
++    }
++    Serial.printf("[WIFI] DMA memory OK: %zu bytes\n", radioLargestDmaBlock());
++
++    // Do NOT call esp_wifi_deinit/init manually - let Arduino WiFi handle init
++    // via its own lowLevelInitDone tracking in WiFi.mode()
++
++    Serial.println("[WIFI] >>> prepareWifiRadio() END - SUCCESS");
++    return true;
+ }
+ 
+ bool _wifiConnect(const String &ssid, int encryption) {
+@@ -140,12 +197,61 @@ bool _connectToWifiNetwork(const String &ssid, const String &pwd) {
+ }
+ 
+ bool _setupAP() {
+-    IPAddress AP_GATEWAY(172, 0, 0, 1);
+-    WiFi.softAPConfig(AP_GATEWAY, AP_GATEWAY, IPAddress(255, 255, 255, 0));
+-    WiFi.softAP(bruceConfig.wifiAp.ssid, bruceConfig.wifiAp.pwd, 6, 0, 4, false);
++    Serial.println("[WIFI] >>> _setupAP() START");
++    const IPAddress AP_GATEWAY(192, 168, 4, 1);
++    const String expectedSsid = bruceConfig.wifiAp.ssid;
++
++    if (expectedSsid.isEmpty() || bruceConfig.wifiAp.pwd.length() < 8) {
++        Serial.println("[WIFI] invalid AP credentials");
++        displayError("Invalid AP credentials", true);
++        return false;
++    }
++
++    Serial.printf("[WIFI] Calling WiFi.softAP() with SSID=%s, pwd=%s\n", expectedSsid.c_str(), bruceConfig.wifiAp.pwd.c_str());
++    if (!WiFi.softAP(bruceConfig.wifiAp.ssid, bruceConfig.wifiAp.pwd, 6, 0, 4, false)) {
++        Serial.println("[WIFI] softAP failed");
++        displayError("AP start failed", true);
++        return false;
++    }
++    Serial.println("[WIFI] WiFi.softAP() succeeded");
++    {
++        // Probe: was the AP actually started by softAP()? If it was, esp_wifi_start()
++        // returns ESP_ERR_WIFI_STATE (already started). If it returns ESP_OK here the
++        // original "success" was cosmetic and this call starts the radio for real.
++        esp_err_t startProbe = esp_wifi_start();
++        wifi_config_t apConf;
++        esp_err_t cfgErr = esp_wifi_get_config(WIFI_IF_AP, &apConf);
++        Serial.printf("[WIFI] probe esp_wifi_start()=0x%x (%s); mode=%d stations=%u ssid=%s cfg_err=0x%x (%s)\n",
++                      startProbe, esp_err_to_name(startProbe),
++                      WiFi.getMode(), WiFi.softAPgetStationNum(), WiFi.softAPSSID().c_str(),
++                      cfgErr, esp_err_to_name(cfgErr));
++    }
++
++    // Apply the IP configuration after the AP exists. Some ESP32/IDF
++    // combinations reject changing DHCP state before the AP is started.
++    if (!WiFi.softAPConfig(AP_GATEWAY, AP_GATEWAY, IPAddress(255, 255, 255, 0))) {
++        Serial.println("[WIFI] softAPConfig failed; keeping default AP IP");
++    } else {
++        Serial.println("[WIFI] softAPConfig succeeded");
++    }
++
++    if (WiFi.softAPSSID() != expectedSsid) {
++        Serial.println("[WIFI] AP SSID mismatch: " + WiFi.softAPSSID());
++        WiFi.softAPdisconnect(true);
++        vTaskDelay(pdMS_TO_TICKS(100));
++        if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(expectedSsid, bruceConfig.wifiAp.pwd, 6, 0, 4, false) ||
++            WiFi.softAPSSID() != expectedSsid) {
++            Serial.println("[WIFI] failed to apply AP credentials");
++            displayError("AP credentials failed", true);
++            return false;
++        }
++    }
++
+     wifiIP = WiFi.softAPIP().toString(); // update global var
+     Serial.println("IP: " + wifiIP);
++    Serial.println("SSID: " + WiFi.softAPSSID());
+     wifiConnected = true;
++    Serial.println("[WIFI] >>> _setupAP() END - SUCCESS");
+     return true;
+ }
+ 
+@@ -164,9 +270,18 @@ void wifiDisconnect() {
+ }
+ 
+ bool wifiConnectMenu(wifi_mode_t mode) {
+-    if (WiFi.isConnected()) return false; // safeguard
++    Serial.printf("[WIFI] >>> wifiConnectMenu(mode=%d) START\n", mode);
++    Serial.printf("[WIFI] WiFi.isConnected() = %d\n", WiFi.isConnected());
++    Serial.printf("[WIFI] WiFi.getMode() = %d\n", WiFi.getMode());
++    Serial.printf("[WIFI] FORCE_RADIO_TEARDOWN_ON_SWITCH = %d\n", FORCE_RADIO_TEARDOWN_ON_SWITCH);
++    
++    if (WiFi.isConnected()) {
++        Serial.println("[WIFI] Already connected, returning false");
++        return false;
++    }
+ 
+     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
++        Serial.println("[WIFI] FORCE_RADIO_TEARDOWN_ON_SWITCH enabled, stopping BLE stack");
+         stopBLEStack();
+         vTaskDelay(100 / portTICK_PERIOD_MS);
+     }
+@@ -178,11 +293,43 @@ bool wifiConnectMenu(wifi_mode_t mode) {
+         return false;
+     }
+ 
++    Serial.println("[WIFI] Calling prepareWifiRadio()...");
++    if (!prepareWifiRadio()) {
++        Serial.println("[WIFI] prepareWifiRadio() returned false (user cancelled)");
++        return false;
++    }
++    Serial.println("[WIFI] prepareWifiRadio() returned true");
++
++    Serial.println("[WIFI] Calling ensureWifiPlatform()...");
++    ensureWifiPlatform();
++    Serial.println("[WIFI] ensureWifiPlatform() completed");
++
++    Serial.printf("[WIFI] Switching to mode: %d\n", mode);
+     switch (mode) {
+         case WIFI_AP: // access point
+-            WiFi.mode(WIFI_AP);
++            // Reset any stale AP/STA state before creating the configured AP.
++            if (WiFi.getMode() != WIFI_MODE_NULL) {
++                WiFi.softAPdisconnect(true);
++                WiFi.disconnect(true, true);
++                if (!WiFi.mode(WIFI_OFF)) {
++                    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_NULL);
++                    Serial.printf("[WIFI] failed to reset WiFi before AP start: 0x%x (%s)\n", err, esp_err_to_name(err));
++                    displayError("WiFi reset failed", true);
++                    return false;
++                }
++                vTaskDelay(pdMS_TO_TICKS(100));
++            }
++            Serial.printf("[WIFI] pre-AP heap: free=%d dma_largest=%zu\n", ESP.getFreeHeap(), radioLargestDmaBlock());
++            if (!WiFi.mode(WIFI_AP)) {
++                esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
++                wifi_mode_t curMode = WIFI_MODE_NULL;
++                esp_err_t getErr = esp_wifi_get_mode(&curMode);
++                Serial.printf("[WIFI] WiFi.mode(WIFI_AP)=false; real esp_wifi_set_mode(AP)=0x%x (%s); getMode()=0x%x (err=0x%x); post heap free=%d dma_largest=%zu\n",
++                              err, esp_err_to_name(err), curMode, getErr, ESP.getFreeHeap(), radioLargestDmaBlock());
++                displayError("Failed starting WIFI", true);
++                return false;
++            }
+             return _setupAP();
+-            break;
+ 
+         case WIFI_STA: { // station mode
+             int nets;
+@@ -190,7 +337,15 @@ bool wifiConnectMenu(wifi_mode_t mode) {
+                 displayError("Low RAM: free BLE/SD first", true);
+                 return false;
+             }
+-            WiFi.mode(WIFI_MODE_STA);
++            if (!WiFi.mode(WIFI_MODE_STA)) {
++                esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
++                wifi_mode_t curMode = WIFI_MODE_NULL;
++                esp_err_t getErr = esp_wifi_get_mode(&curMode);
++                Serial.printf("[WIFI] WiFi.mode(WIFI_STA)=false; real esp_wifi_set_mode(STA)=0x%x (%s); getMode()=0x%x (err=0x%x); heap free=%d\n",
++                              err, esp_err_to_name(err), curMode, getErr, ESP.getFreeHeap());
++                displayError("Failed starting WIFI", true);
++                return false;
++            }
+ 
+             // wifiMACMenu();
+             applyConfiguredMAC();
+diff --git a/src/core/wifi/wifi_common.h b/src/core/wifi/wifi_common.h
+index 2b7736d..4a68f0d 100644
+--- a/src/core/wifi/wifi_common.h
++++ b/src/core/wifi/wifi_common.h
+@@ -59,6 +59,12 @@ void wifiConnectTask(void *pvParameters);
+  */
+ void ensureWifiPlatform();
+ 
++/**
++ * @brief Releases BLE resources before starting WiFi on boards without PSRAM.
++ * @return true if WiFi can proceed, false if user cancelled (e.g. BLE disable declined).
++ */
++bool prepareWifiRadio();
++
+ // private
+ /**
+  * @brief Connects to wifiNetwork
+diff --git a/src/modules/ble/ble_common.h b/src/modules/ble/ble_common.h
+index 67a9f82..729e676 100644
+--- a/src/modules/ble/ble_common.h
++++ b/src/modules/ble/ble_common.h
+@@ -30,15 +30,11 @@ extern BLEScan *pBLEScan;
+ extern int scanTime;
+ 
+ void ble_test();
+-#if 0
+ #ifdef BOARD_HAS_PSRAM
+ constexpr bool FORCE_RADIO_TEARDOWN_ON_SWITCH = false;
+ #else
+ constexpr bool FORCE_RADIO_TEARDOWN_ON_SWITCH = true;
+ #endif
+-#else
+-constexpr bool FORCE_RADIO_TEARDOWN_ON_SWITCH = false;
+-#endif
+ 
+ bool ble_scan_setup();
+ void ble_scan();
+diff --git a/src/modules/ble_api/ble_api.cpp b/src/modules/ble_api/ble_api.cpp
+index 9d4c070..ccd1ac6 100644
+--- a/src/modules/ble_api/ble_api.cpp
++++ b/src/modules/ble_api/ble_api.cpp
+@@ -29,6 +29,7 @@ void BLE_API::setup() {
+ 
+     battery_service.setup(pServer);
+     serial_service.setup(pServer);
++    gps_service.setup(pServer);
+     serialDevice = &serial_service;
+ 
+     BLEAdvertising *pAdvertising = pServer->getAdvertising();
+@@ -40,12 +41,14 @@ void BLE_API::setup() {
+ void BLE_API::update_mtu(uint16_t mtu) {
+     battery_service.setMTU(mtu);
+     serial_service.setMTU(mtu);
++    gps_service.setMTU(mtu);
+ }
+ 
+ void BLE_API::end() {
+     battery_service.end();
+     serial_service.end();
+-    BLEDevice::deinit();
++    gps_service.end();
++    NimBLEDevice::deinit(true);
+     serialDevice = &USBserial;
+ }
+ #endif
+diff --git a/src/modules/ble_api/ble_api.hpp b/src/modules/ble_api/ble_api.hpp
+index ef8912b..fb97a49 100644
+--- a/src/modules/ble_api/ble_api.hpp
++++ b/src/modules/ble_api/ble_api.hpp
+@@ -3,6 +3,7 @@
+ #if !defined(LITE_VERSION)
+ #include "services/BLESerialService.h"
+ #include "services/BatteryService.hpp"
++#include "services/BruceGPSService.h"
+ 
+ class BLE_API {
+ public:
+@@ -15,6 +16,7 @@ private:
+     NimBLEServer *pServer;
+     BatteryService battery_service;
+     BLESerialService serial_service;
++    BruceGPSService gps_service;
+ };
+ #endif
+ #endif // BLE_API_HPP
+diff --git a/src/modules/ble_api/services/BruceGPSService.cpp b/src/modules/ble_api/services/BruceGPSService.cpp
+new file mode 100644
+index 0000000..6482489
+--- /dev/null
++++ b/src/modules/ble_api/services/BruceGPSService.cpp
+@@ -0,0 +1,48 @@
++#if !defined(LITE_VERSION)
++#include "BruceGPSService.h"
++#include "modules/ble/ble_common.h" // bleNotifyRetry
++#include "modules/gps/gps_feed.h"
++#include <NimBLEDevice.h>
++
++static const NimBLEUUID GPS_SERVICE_UUID("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
++static const NimBLEUUID GPS_RX_UUID("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
++static const NimBLEUUID GPS_TX_UUID("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
++
++class BruceGPSCallbacks : public NimBLECharacteristicCallbacks {
++    void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo &connInfo) override {
++        std::string value = pCharacteristic->getValue();
++        if (!value.empty()) {
++            Serial.printf("[GPSBLE] onWrite %u bytes, fifo_avail=%d\n", (unsigned)value.size(), GpsBleFifo::available());
++            GpsBleFifo::write(reinterpret_cast<const uint8_t *>(value.data()), value.size());
++        }
++    }
++};
++
++BruceGPSService::BruceGPSService() : BruceBLEService() {}
++
++BruceGPSService::~BruceGPSService() {}
++
++void BruceGPSService::setup(NimBLEServer *pServer) {
++    pService = pServer->createService(GPS_SERVICE_UUID);
++
++    rx_char = pService->createCharacteristic(
++        GPS_RX_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
++    );
++    tx_char = pService->createCharacteristic(GPS_TX_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
++
++    rx_char->setCallbacks(new BruceGPSCallbacks());
++
++    pService->start();
++    pServer->getAdvertising()->addServiceUUID(pService->getUUID());
++}
++
++void BruceGPSService::end() {}
++
++size_t BruceGPSService::send(const uint8_t *data, size_t len) {
++    if (tx_char == nullptr || len == 0) return 0;
++    bleNotifyRetry(tx_char, data, len);
++    vTaskDelay(pdMS_TO_TICKS(10));
++    return len;
++}
++
++#endif
+diff --git a/src/modules/ble_api/services/BruceGPSService.h b/src/modules/ble_api/services/BruceGPSService.h
+new file mode 100644
+index 0000000..1018c94
+--- /dev/null
++++ b/src/modules/ble_api/services/BruceGPSService.h
+@@ -0,0 +1,17 @@
++#pragma once
++#if !defined(LITE_VERSION)
++#include "BruceBLEService.hpp"
++#include <NimBLEServer.h>
++
++class BruceGPSService : public BruceBLEService {
++    NimBLECharacteristic *rx_char = nullptr;
++    NimBLECharacteristic *tx_char = nullptr;
++
++public:
++    BruceGPSService();
++    ~BruceGPSService() override;
++    void setup(NimBLEServer *pServer) override;
++    void end() override;
++    size_t send(const uint8_t *data, size_t len);
++};
++#endif
+diff --git a/src/modules/gps/gps_feed.cpp b/src/modules/gps/gps_feed.cpp
+new file mode 100644
+index 0000000..33d1515
+--- /dev/null
++++ b/src/modules/gps/gps_feed.cpp
+@@ -0,0 +1,61 @@
++#include "gps_feed.h"
++#include <globals.h>
++
++#include <freertos/FreeRTOS.h>
++#include <freertos/semphr.h>
++
++static constexpr size_t GPS_BLE_FIFO_CAP = 4096;
++static uint8_t gpsBleFifoBuf[GPS_BLE_FIFO_CAP];
++static volatile size_t gpsBleFifoHead = 0;
++static volatile size_t gpsBleFifoTail = 0;
++static volatile size_t gpsBleFifoCount = 0;
++static SemaphoreHandle_t gpsBleFifoMutex = nullptr;
++
++static void gpsBleFifoLock() {
++    if (gpsBleFifoMutex == nullptr) gpsBleFifoMutex = xSemaphoreCreateMutex();
++    if (gpsBleFifoMutex != nullptr) xSemaphoreTake(gpsBleFifoMutex, portMAX_DELAY);
++}
++
++static void gpsBleFifoUnlock() {
++    if (gpsBleFifoMutex != nullptr) xSemaphoreGive(gpsBleFifoMutex);
++}
++
++void GpsBleFifo::write(const uint8_t *data, size_t len) {
++    gpsBleFifoLock();
++    for (size_t i = 0; i < len && gpsBleFifoCount < GPS_BLE_FIFO_CAP; i++) {
++        gpsBleFifoBuf[gpsBleFifoTail] = data[i];
++        gpsBleFifoTail = (gpsBleFifoTail + 1) % GPS_BLE_FIFO_CAP;
++        gpsBleFifoCount++;
++    }
++    gpsBleFifoUnlock();
++}
++
++int GpsBleFifo::available() { return (int)gpsBleFifoCount; }
++
++int GpsBleFifo::read() {
++    gpsBleFifoLock();
++    if (gpsBleFifoCount == 0) {
++        gpsBleFifoUnlock();
++        return -1;
++    }
++    uint8_t b = gpsBleFifoBuf[gpsBleFifoHead];
++    gpsBleFifoHead = (gpsBleFifoHead + 1) % GPS_BLE_FIFO_CAP;
++    gpsBleFifoCount--;
++    gpsBleFifoUnlock();
++    return (int)b;
++}
++
++void GpsBleFifo::reset() {
++    gpsBleFifoLock();
++    gpsBleFifoHead = 0;
++    gpsBleFifoTail = 0;
++    gpsBleFifoCount = 0;
++    gpsBleFifoUnlock();
++}
++
++IGpsFeed *createGpsFeed(HardwareSerial *uart, bool useBle) {
++    if (useBle) return new BleGpsFeed();
++    UartGpsFeed *feed = new UartGpsFeed(uart);
++    feed->configure(bruceConfigPins.gpsBaudrate, bruceConfigPins.gps_bus.rx, bruceConfigPins.gps_bus.tx);
++    return feed;
++}
+diff --git a/src/modules/gps/gps_feed.h b/src/modules/gps/gps_feed.h
+new file mode 100644
+index 0000000..6c31078
+--- /dev/null
++++ b/src/modules/gps/gps_feed.h
+@@ -0,0 +1,57 @@
++#ifndef GPS_FEED_H
++#define GPS_FEED_H
++
++#include <Arduino.h>
++#include <HardwareSerial.h>
++
++enum GpsSource : uint8_t {
++    GPS_SOURCE_UART = 0,
++    GPS_SOURCE_BLE = 1,
++};
++
++class IGpsFeed {
++public:
++    virtual ~IGpsFeed() = default;
++    virtual int available() = 0;
++    virtual int read() = 0;
++    virtual void begin() {}
++    virtual void end() {}
++};
++
++class UartGpsFeed : public IGpsFeed {
++    HardwareSerial *serial;
++    uint32_t baud;
++    uint8_t rx;
++    uint8_t tx;
++
++public:
++    UartGpsFeed(HardwareSerial *s) : serial(s), baud(9600), rx(GPIO_NUM_NC), tx(GPIO_NUM_NC) {}
++    void configure(uint32_t b, uint8_t r, uint8_t t) {
++        baud = b;
++        rx = r;
++        tx = t;
++    }
++    int available() override { return serial->available(); }
++    int read() override { return serial->read(); }
++    void begin() override { serial->begin(baud, SERIAL_8N1, rx, tx); }
++    void end() override { serial->end(); }
++};
++
++class GpsBleFifo {
++public:
++    static void write(const uint8_t *data, size_t len);
++    static int available();
++    static int read();
++    static void reset();
++};
++
++class BleGpsFeed : public IGpsFeed {
++public:
++    int available() override { return GpsBleFifo::available(); }
++    int read() override { return GpsBleFifo::read(); }
++    void begin() override { GpsBleFifo::reset(); }
++};
++
++IGpsFeed *createGpsFeed(HardwareSerial *uart, bool useBle);
++
++#endif // GPS_FEED_H
+diff --git a/src/modules/gps/gps_tracker.cpp b/src/modules/gps/gps_tracker.cpp
+index 533d2e8..976f586 100644
+--- a/src/modules/gps/gps_tracker.cpp
++++ b/src/modules/gps/gps_tracker.cpp
+@@ -10,6 +10,7 @@
+ #include "core/display.h"
+ #include "core/mykeyboard.h"
+ #include "core/sd_functions.h"
++#include "core/settings.h"
+ #include "current_year.h"
+ 
+ #define MAX_WAIT 5000
+@@ -41,13 +42,15 @@ void GPSTracker::setup() {
+ bool GPSTracker::begin_gps() {
+     releasePins();
+     pinMode(bruceConfigPins.gps_bus.rx, INPUT);
+-    GPSserial.begin(
+-        bruceConfigPins.gpsBaudrate, SERIAL_8N1, bruceConfigPins.gps_bus.rx, bruceConfigPins.gps_bus.tx
+-    );
++#if !defined(LITE_VERSION)
++    if (bruceConfigPins.gpsSource == GPS_SOURCE_BLE) setBLEAPI(true);
++#endif
++    gpsFeed = createGpsFeed(&GPSserial, bruceConfigPins.gpsSource == GPS_SOURCE_BLE);
++    gpsFeed->begin();
+ 
+     int count = 0;
+     padprintln("Waiting for GPS data");
+-    while (GPSserial.available() <= 0) {
++    while (gpsFeed->available() <= 0) {
+         if (check(EscPress)) {
+             end();
+             return false;
+@@ -62,7 +65,11 @@ bool GPSTracker::begin_gps() {
+ }
+ 
+ void GPSTracker::end() {
+-    GPSserial.end();
++    if (gpsFeed != nullptr) {
++        gpsFeed->end();
++        delete gpsFeed;
++        gpsFeed = nullptr;
++    }
+     restorePins();
+ 
+     returnToMenu = true;
+@@ -77,9 +84,9 @@ void GPSTracker::loop() {
+ 
+         if (check(EscPress) || returnToMenu) return end();
+ 
+-        if (GPSserial.available() > 0) {
++        if (gpsFeed->available() > 0) {
+             count = 0;
+-            while (GPSserial.available() > 0) gps.encode(GPSserial.read());
++            while (gpsFeed->available() > 0) gps.encode(gpsFeed->read());
+ 
+             if (gps.location.isUpdated()) {
+                 padprintln("GPS location updated");
+diff --git a/src/modules/gps/gps_tracker.h b/src/modules/gps/gps_tracker.h
+index 8ac5553..7964826 100644
+--- a/src/modules/gps/gps_tracker.h
++++ b/src/modules/gps/gps_tracker.h
+@@ -9,6 +9,7 @@
+ #ifndef __GPS_TRACKER_H__
+ #define __GPS_TRACKER_H__
+ 
++#include "modules/gps/gps_feed.h"
+ #include <TinyGPS++.h>
+ #include <globals.h>
+ 
+@@ -35,6 +36,7 @@ private:
+     String filename = "";
+     TinyGPSPlus gps;
+     HardwareSerial GPSserial = HardwareSerial(2);
++    IGpsFeed *gpsFeed = nullptr;
+     int gpsCoordCount = 0;
+     bool rxPinReleased = false;
+ 
+diff --git a/src/modules/gps/wardriving.cpp b/src/modules/gps/wardriving.cpp
+index c89d7ca..f8a6b0b 100644
+--- a/src/modules/gps/wardriving.cpp
++++ b/src/modules/gps/wardriving.cpp
+@@ -10,6 +10,7 @@
+ #include "core/display.h"
+ #include "core/mykeyboard.h"
+ #include "core/sd_functions.h"
++#include "core/settings.h"
+ #include "core/wifi/wifi_common.h"
+ #include "current_year.h"
+ #include "modules/ble/ble_common.h"
+@@ -51,6 +52,7 @@ Wardriving::~Wardriving() {
+ }
+ 
+ void Wardriving::setup() {
++    Serial.printf("[W] setup() START, heap=%d\n", ESP.getFreeHeap());
+     wifiNetworkCount = 0;
+     bluetoothDeviceCount = 0;
+     ioExpander.turnPinOnOff(IO_EXP_GPS, HIGH);
+@@ -66,24 +68,36 @@ void Wardriving::setup() {
+ 
+     sessionStartMs = millis();
+     vTaskDelay(500 / portTICK_PERIOD_MS);
++    Serial.printf("[W] setup() done, entering loop(), heap=%d\n", ESP.getFreeHeap());
+     return loop();
+ }
+ 
+ void Wardriving::begin_wifi() {
+-    WiFi.mode(WIFI_STA);
++    // RAM storage: NVS (24KB) fills up over uptime, making esp_wifi_set_mode
++    // fail with ESP_ERR_NVS_NOT_ENOUGH_SPACE otherwise (see prepareWifiRadio).
++    WiFi.persistent(false);
++    bool modeOk = WiFi.mode(WIFI_STA);
+     WiFi.disconnect();
++    Serial.printf("[W] begin_wifi: mode(WIFI_STA)=%d, getMode()=%d, heap=%d\n", modeOk, (int)WiFi.getMode(), ESP.getFreeHeap());
+ }
+ 
+ bool Wardriving::begin_gps() {
+     releasePins();
+     pinMode(bruceConfigPins.gps_bus.rx, INPUT);
+-    GPSserial.begin(
+-        bruceConfigPins.gpsBaudrate, SERIAL_8N1, bruceConfigPins.gps_bus.rx, bruceConfigPins.gps_bus.tx
+-    );
++    Serial.printf("[W] begin_gps: source=%d (0=UART,1=BLE), heap=%d\n", (int)bruceConfigPins.gpsSource, ESP.getFreeHeap());
++#if !defined(LITE_VERSION)
++    if (bruceConfigPins.gpsSource == GPS_SOURCE_BLE) {
++        setBLEAPI(true);
++        Serial.printf("[W] begin_gps: BLE API enabled, heap=%d\n", ESP.getFreeHeap());
++    }
++#endif
++    gpsFeed = createGpsFeed(&GPSserial, bruceConfigPins.gpsSource == GPS_SOURCE_BLE);
++    gpsFeed->begin();
++    Serial.printf("[W] begin_gps: feed ready, heap=%d\n", ESP.getFreeHeap());
+ 
+     int count = 0;
+     padprintln("Waiting for GPS data");
+-    while (GPSserial.available() <= 0) {
++    while (gpsFeed->available() <= 0) {
+         if (check(EscPress)) {
+             end();
+             return false;
+@@ -93,6 +107,7 @@ bool Wardriving::begin_gps() {
+         vTaskDelay(1000 / portTICK_PERIOD_MS);
+     }
+ 
++    Serial.printf("[W] begin_gps: data after %ds, avail=%d, heap=%d\n", count, gpsFeed->available(), ESP.getFreeHeap());
+     gpsConnected = true;
+     return true;
+ }
+@@ -100,12 +115,17 @@ bool Wardriving::begin_gps() {
+ void Wardriving::end() {
+     if (scanWiFi) wifiDisconnect();
+     if (scanBLE) {
+-        BLEDevice::deinit(true);
++        // The GPS-over-BLE feed uses the same BLE stack; do not tear it down.
++        if (bruceConfigPins.gpsSource != GPS_SOURCE_BLE) BLEDevice::deinit(true);
+         pBLEScan = nullptr;
+         bleInitialized = false;
+     }
+ 
+-    GPSserial.end();
++    if (gpsFeed != nullptr) {
++        gpsFeed->end();
++        delete gpsFeed;
++        gpsFeed = nullptr;
++    }
+     restorePins();
+     returnToMenu = true;
+     gpsConnected = false;
+@@ -114,16 +134,17 @@ void Wardriving::end() {
+ void Wardriving::loop() {
+     int count = 0;
+     returnToMenu = false;
++    Serial.println("[W] loop() entered");
+     while (1) {
+         display_banner();
+ 
+-        if (GPSserial.available() > 0) {
++        if (gpsFeed->available() > 0) {
+             count = 0;
+-            while (GPSserial.available() > 0) gps.encode(GPSserial.read());
++            while (gpsFeed->available() > 0) gps.encode(gpsFeed->read());
+             String txt = "GPS Read: ";
+             // Debuging GPS messages
+-            // while (GPSserial.available() > 0) {
+-            //     char read = GPSserial.read();
++            // while (gpsFeed->available() > 0) {
++            //     char read = gpsFeed->read();
+             //     txt += read;
+             //     gps.encode(read);
+             // }
+@@ -169,6 +190,7 @@ void Wardriving::set_position() {
+ 
+ void Wardriving::display_banner() {
+     drawMainBorderWithTitle("Wardriving");
++    Serial.printf("[W] display_banner: heap=%d\n", ESP.getFreeHeap());
+ 
+     padprintln("");
+     if (filename != "") padprintln("File: " + filename.substring(0, filename.length() - 4));
+@@ -216,6 +238,7 @@ String Wardriving::auth_mode_to_string(wifi_auth_mode_t authMode) {
+ }
+ 
+ void Wardriving::scanWiFiBLE() {
++    Serial.printf("[W] scanWiFiBLE() START, scanWiFi=%d scanBLE=%d heap=%d\n", scanWiFi, scanBLE, ESP.getFreeHeap());
+     FS *fs;
+     if (!getFsStorage(fs)) {
+         padprintln("Storage setup error");
+@@ -260,6 +283,7 @@ void Wardriving::scanWiFiBLE() {
+     }
+ 
+     int networksFound = scanWiFi ? scanWiFiNetworks() : 0;
++    Serial.printf("[W] scanWiFiBLE: WiFi scan -> %d nets, heap=%d\n", networksFound, ESP.getFreeHeap());
+     int bleFound = 0;
+     if (networksFound > 0) {
+         for (int i = 0; i < networksFound; i++) {
+@@ -428,6 +452,7 @@ scan_summary:
+     }
+ 
+     file.close();
++    Serial.printf("[W] scanWiFiBLE() END, heap=%d\n", ESP.getFreeHeap());
+ }
+ 
+ void Wardriving::enforceRegisteredMACLimit() {
+@@ -440,7 +465,9 @@ void Wardriving::enforceRegisteredMACLimit() {
+ 
+ int Wardriving::scanWiFiNetworks() {
+     wifiConnected = true;
++    Serial.println("[W] WiFi.scanNetworks() calling...");
+     int network_amount = WiFi.scanNetworks();
++    Serial.printf("[W] WiFi.scanNetworks() returned %d, heap=%d\n", network_amount, ESP.getFreeHeap());
+     return network_amount;
+ }
+ 
+diff --git a/src/modules/gps/wardriving.h b/src/modules/gps/wardriving.h
+index 0bf6e2c..a81e244 100644
+--- a/src/modules/gps/wardriving.h
++++ b/src/modules/gps/wardriving.h
+@@ -10,6 +10,7 @@
+ #define __WAR_DRIVING_H__
+ 
+ #include "modules/ble/ble_common.h"
++#include "modules/gps/gps_feed.h"
+ #include <TinyGPS++.h>
+ #include <cstdint>
+ #include <esp_wifi_types.h>
+@@ -40,6 +41,7 @@ private:
+     String filename = "";
+     TinyGPSPlus gps;
+     HardwareSerial GPSserial = HardwareSerial(2); // Uses UART2 for GPS
++    IGpsFeed *gpsFeed = nullptr;                  // Selected at runtime (UART or BLE)
+     std::set<uint64_t> registeredMACs;            // Store and track registered MAC (packed 48-bit)
+     std::set<String> alertMACs;                   // Store alert MAC addresses from file
+     bool scanWiFi = false;                        // Flag to scan WiFi networks
+diff --git a/src/modules/wifi/wifi_atks.cpp b/src/modules/wifi/wifi_atks.cpp
+index 8c50a88..251fad3 100644
+--- a/src/modules/wifi/wifi_atks.cpp
++++ b/src/modules/wifi/wifi_atks.cpp
+@@ -125,12 +125,14 @@ void wifi_complete_cleanup(bool wait = true) {
+     Serial.println("[WIFI_ATK] Complete WiFi cleanup");
+     esp_wifi_set_promiscuous(false);
+     esp_wifi_set_promiscuous_rx_cb(NULL);
+-    esp_wifi_stop();
+-    // DO NOT call esp_wifi_deinit() here - let wifi_common.h handle it
+-    // esp_wifi_deinit(); // REMOVED
+-    // esp_wifi_restore(); // REMOVED
+-    WiFi.disconnect(true);
+-    WiFi.mode(WIFI_OFF);
++    // Do not touch Arduino WiFi shutdown while it is already off. Calling
++    // softAPdisconnect() in WIFI_MODE_NULL can initialize the AP netif just
++    // before the attack code tries to enter APSTA mode.
++    if (WiFi.getMode() != WIFI_MODE_NULL) {
++        WiFi.softAPdisconnect(true);
++        WiFi.disconnect(true, true);
++        WiFi.mode(WIFI_OFF);
++    }
+     if (wait) delay(300);
+ }
+ 
+@@ -223,26 +225,57 @@ void wifi_atk_info(const String &tssid, const String &mac, uint8_t channel) {
+ bool wifi_atk_setWifi() {
+     checkHeap("Wifi atk start");
+ 
+-    if (WiFi.getMode() != WIFI_MODE_NULL) { return true; }
++    Serial.println("[WIFI_ATK] >>> wifi_atk_setWifi() START");
++    Serial.printf("[WIFI_ATK] WiFi.getMode() = %d\n", WiFi.getMode());
+ 
+-    wifi_complete_cleanup();
++    if (WiFi.getMode() != WIFI_MODE_NULL) { 
++        Serial.println("[WIFI_ATK] WiFi already active, returning true");
++        return true; 
++    }
++
++    Serial.println("[WIFI_ATK] Calling prepareWifiRadio()...");
++    if (!prepareWifiRadio()) {
++        Serial.println("[WIFI_ATK] prepareWifiRadio() returned false (user cancelled)");
++        return false;
++    }
++    Serial.println("[WIFI_ATK] prepareWifiRadio() returned true");
++
++    Serial.println("[WIFI_ATK] Calling ensureWifiPlatform()...");
++    ensureWifiPlatform();
++    Serial.println("[WIFI_ATK] ensureWifiPlatform() completed");
++
++    // No wifi_complete_cleanup() here - prepareWifiRadio() already did proper radio reset
++    // via WiFi.mode(WIFI_OFF). Calling cleanup would reset the radio again.
+ 
+     if (WiFi.getMode() != WIFI_MODE_APSTA) {
++        Serial.println("[WIFI_ATK] Attempting to enter APSTA mode...");
+         if (!WiFi.mode(WIFI_MODE_APSTA)) {
++            esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
++            wifi_mode_t curMode = WIFI_MODE_NULL;
++            esp_err_t getErr = esp_wifi_get_mode(&curMode);
++            Serial.printf("[WIFI_ATK] WiFi.mode(APSTA)=false; real esp_wifi_set_mode(APSTA)=0x%x (%s); getMode()=0x%x (err=0x%x); heap free=%d\n",
++                          err, esp_err_to_name(err), curMode, getErr, ESP.getFreeHeap());
+             displayError("Failed starting WIFI", true);
+             return false;
+         }
++        Serial.println("[WIFI_ATK] APSTA mode entered successfully");
+         vTaskDelay(pdMS_TO_TICKS(100));
+     }
+ 
+     if (WiFi.softAPSSID() != bruceConfig.wifiAp.ssid && WiFi.softAPSSID() != WIFI_ATK_NAME) {
+         uint8_t randomChannel = random(1, 12);
++        Serial.printf("[WIFI_ATK] Starting AP Attacker on channel %d...\n", randomChannel);
+         if (!WiFi.softAP(WIFI_ATK_NAME, emptyString, randomChannel, 1, 4, false)) {
++            esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
++            Serial.printf("[WIFI_ATK] softAP(WIFI_ATK) failed; real esp_wifi_set_mode(APSTA)=0x%x (%s); getMode()=%d\n",
++                          err, esp_err_to_name(err), WiFi.getMode());
+             displayError("Failed starting  AP Attacker", true);
+             return false;
+         }
++        Serial.println("[WIFI_ATK] AP Attacker started successfully");
+         vTaskDelay(pdMS_TO_TICKS(100));
+     }
++    Serial.println("[WIFI_ATK] >>> wifi_atk_setWifi() END - SUCCESS");
+     return true;
+ }
+ 

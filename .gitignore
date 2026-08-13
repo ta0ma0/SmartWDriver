@@ -1,0 +1,20 @@
+*.iml
+.gradle
+/.kotlin
+/local.properties
+/.idea
+.DS_Store
+/build
+/app/build
+
+# Python / tooling
+venv/
+__pycache__/
+*.pyc
+
+# Python wardriving part (not tracked)
+wardriving_map.py
+wifi_map_heatmap.html
+wifi_map_markers.html
+/data/
+/viewer/data/

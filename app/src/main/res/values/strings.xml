@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SmartWDriver</string>
+    <string name="channel_service">service_channel</string>
+    <string name="notification_title">GPS→BLE bridge</string>
+    <string name="notification_text_idle">Waiting for a Cardputer…</string>
+</resources>
