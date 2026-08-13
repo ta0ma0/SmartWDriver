@@ -44,6 +44,7 @@ The phone becomes a high-quality GPS receiver: it streams live NMEA sentences ov
 - **Robust BLE client**: MTU negotiation (517), single-in-flight write queue, automatic reconnect (5 s), empty-packet trimming.
 - **Foreground service** with `location|connectedDevice` type, partial wake lock, keep-screen-on.
 - **UI**: status screen (service state, bytes sent, GPS satellites), live **Fix card** (coordinates, altitude, speed, heading + compass arrow, accuracy, satellite bar), settings sheet (profile, custom UUIDs), device picker (scans and connects).
+- **Offline Desktop Viewer** (`viewer/`) — Tkinter map viewer for wardriving sessions: imports WiGLE CSV into SQLite, OSM/light/dark map themes with tile cache, auto-import from mounted `BruceWardriving/` volumes. See [`viewer/README.md`](viewer/README.md).
 
 ## Repository layout
 

@@ -5,11 +5,14 @@ Offline desktop viewer for WiGLE-compatible wardriving CSV files.
 ## Run From A Checkout
 
 ```bash
-../venv/bin/python -m smartwdriver_viewer
+cd viewer
+python -m venv .venv
+.venv/bin/pip install .
+.venv/bin/smartwdriver-viewer
 ```
 
-Run the command from this directory. The Viewer stores its databases in
-`viewer/data/` and imports `*_wardriving.csv` files automatically.
+The Viewer stores its databases in `viewer/data/` and imports
+`*_wardriving.csv` files automatically.
 
 Use `Файл -> Импортировать CSV...` to add one or more wardriving sessions
 without restarting the application. Imported files are copied into
@@ -23,8 +26,11 @@ depend on that identifier.
 ## Install As A Package
 
 ```bash
-../venv/bin/pip install -e .
-smartwdriver-viewer
+cd viewer
+python -m venv .venv
+.venv/bin/pip install .
+# the `smartwdriver-viewer` console script is now available
+.venv/bin/smartwdriver-viewer
 ```
 
 The SQLite database stores imported observations and source-file checksums.
