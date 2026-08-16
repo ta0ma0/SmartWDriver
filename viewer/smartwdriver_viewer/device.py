@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 
@@ -87,7 +88,7 @@ def find_wardriving_directories() -> list[Path]:
     return sorted(found)
 
 
-def find_wardriving_files() -> list[Path]:
+def _scan_wardriving_files() -> list[Path]:
     """Find WiGLE CSV sessions on mounted wardriving volumes."""
     files = []
     for directory in find_wardriving_directories():
@@ -97,3 +98,31 @@ def find_wardriving_files() -> list[Path]:
         except OSError:
             continue
     return sorted(files)
+
+
+def find_wardriving_files(timeout: float | None = None) -> list[Path]:
+    """Find WiGLE CSV sessions on mounted wardriving volumes.
+
+    Volume discovery may block for a long time when a removable drive is slow,
+    sleeping or reconnecting (a stuck FUSE mount can block indefinitely).
+    ``timeout`` bounds the scan: if it does not finish in time the call returns
+    ``[]`` and the scan continues in the background (daemon thread).
+    """
+    if timeout is None:
+        return _scan_wardriving_files()
+
+    collected = []
+    finished = threading.Event()
+
+    def worker() -> None:
+        collected.extend(_scan_wardriving_files())
+        finished.set()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    if not finished.wait(timeout):
+        print("[device] Volume scan timed out; "
+              "skipping Cardputer auto-import this run.",
+              file=sys.stderr, flush=True)
+        return []
+    return collected

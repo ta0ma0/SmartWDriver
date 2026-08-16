@@ -43,7 +43,9 @@ class ViewerDatabase:
                     sha256 TEXT NOT NULL,
                     imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     quarantined INTEGER NOT NULL DEFAULT 0,
-                    row_count INTEGER NOT NULL DEFAULT 0
+                    row_count INTEGER NOT NULL DEFAULT 0,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    mtime_ns INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS observations (
@@ -81,6 +83,24 @@ class ViewerDatabase:
                 );
                 """
             )
+            self._ensure_metadata_columns(connection)
+
+    @staticmethod
+    def _ensure_metadata_columns(connection: sqlite3.Connection) -> None:
+        """Add cache columns to databases created before they existed."""
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(sources)")
+        }
+        if "file_size" not in columns:
+            connection.execute(
+                "ALTER TABLE sources ADD COLUMN "
+                "file_size INTEGER NOT NULL DEFAULT 0"
+            )
+        if "mtime_ns" not in columns:
+            connection.execute(
+                "ALTER TABLE sources ADD COLUMN "
+                "mtime_ns INTEGER NOT NULL DEFAULT 0"
+            )
 
     @staticmethod
     def _file_hash(path: Path) -> str:
@@ -91,13 +111,30 @@ class ViewerDatabase:
         return digest.hexdigest()
 
     def pending_files(self, paths: list[Path]) -> list[Path]:
-        """Return files whose content has never been seen by this database."""
+        """Return files whose content has never been seen by this database.
+
+        Files that are unchanged since their last import (same size and mtime)
+        are not re-hashed, so a slow removable volume is not re-read every run.
+        """
         with self._connect() as connection:
             known_hashes = {
                 row[0] for row in connection.execute("SELECT sha256 FROM sources")
             }
+            cached = {
+                row[0]: (row[1], row[2])
+                for row in connection.execute(
+                    "SELECT file_name, file_size, mtime_ns FROM sources")
+            }
         pending = []
         for path in paths:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            entry = cached.get(path.name)
+            if entry is not None and entry[0] == stat.st_size \
+                    and entry[1] == stat.st_mtime_ns:
+                continue
             try:
                 if self._file_hash(path) not in known_hashes:
                     pending.append(path)
@@ -123,21 +160,41 @@ class ViewerDatabase:
 
         with self._connect() as connection:
             known = {
-                row[0]: row[1]
-                for row in connection.execute("SELECT file_name, sha256 FROM sources")
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    "SELECT file_name, sha256, file_size, mtime_ns FROM sources")
             }
             sources = sorted(data_dir.glob("*_wardriving.csv"))
             for source in sources:
+                try:
+                    stat = source.stat()
+                except OSError:
+                    continue
+                file_size, mtime_ns = stat.st_size, stat.st_mtime_ns
+
+                known_row = known.get(source.name)
+                if known_row is not None \
+                        and known_row[1] == file_size \
+                        and known_row[2] == mtime_ns:
+                    skipped += 1
+                    continue
+
                 digest = self._file_hash(source)
-                if source.name in known and known[source.name] == digest:
+                if known_row is not None and known_row[0] == digest:
+                    connection.execute(
+                        "UPDATE sources SET file_size=?, mtime_ns=? "
+                        "WHERE file_name=?",
+                        (file_size, mtime_ns, source.name),
+                    )
                     skipped += 1
                     continue
 
                 if source.name in QUARANTINED_SOURCE_FILES:
                     connection.execute(
                         "INSERT OR REPLACE INTO sources "
-                        "(file_name, sha256, quarantined, row_count) VALUES (?, ?, 1, 0)",
-                        (source.name, digest),
+                        "(file_name, sha256, quarantined, row_count, file_size, mtime_ns) "
+                        "VALUES (?, ?, 1, 0, ?, ?)",
+                        (source.name, digest, file_size, mtime_ns),
                     )
                     quarantined += 1
                     continue
@@ -161,8 +218,9 @@ class ViewerDatabase:
                     source_rows += cursor.rowcount
                 connection.execute(
                     "INSERT OR REPLACE INTO sources "
-                    "(file_name, sha256, quarantined, row_count) VALUES (?, ?, 0, ?)",
-                    (source.name, digest, source_rows),
+                    "(file_name, sha256, quarantined, row_count, file_size, mtime_ns) "
+                    "VALUES (?, ?, 0, ?, ?, ?)",
+                    (source.name, digest, source_rows, file_size, mtime_ns),
                 )
                 imported += 1
                 rows_added += source_rows

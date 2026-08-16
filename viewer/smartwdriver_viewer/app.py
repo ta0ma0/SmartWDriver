@@ -3,8 +3,11 @@
 
 import io
 import math
+import os
 import shutil
 import sqlite3
+import sys
+import time
 import tkinter as tk
 from collections import Counter, defaultdict
 from tkinter import filedialog, messagebox
@@ -27,6 +30,7 @@ VIEWER_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = VIEWER_DIR / "data"
 DATABASE_PATH = DATA_DIR / "viewer.sqlite3"
 TILE_CACHE_DB = DATA_DIR / "tiles_cache.sqlite"
+VOLUME_SCAN_TIMEOUT = float(os.environ.get("SMARTWDRIVER_SCAN_TIMEOUT", "8.0"))
 MAP_THEMES = {
     "standard": ("Стандартная OSM", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
     "light": ("Светлая", "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png"),
@@ -586,15 +590,33 @@ def show_marker_info(marker) -> None:
 
 
 def main() -> None:
-    database = ViewerDatabase(DATABASE_PATH)
-    import_stats = database.sync_sources(DATA_DIR)
-    if import_stats["imported_sources"] or import_stats["rows_added"]:
-        print(f"[db] Импортировано источников: {import_stats['imported_sources']}; "
-              f"добавлено наблюдений: {import_stats['rows_added']}")
-    pending_cardputer_files = database.pending_files(find_wardriving_files())
-    decisions = database.load_decisions()
-    records, track, outlier_records = _prepare_records(
-        database.load_dataframe(), decisions)
+    startup_started = time.time()
+
+    def log(message: str) -> None:
+        print(f"[viewer] {message} ({time.time() - startup_started:.1f}s)",
+              file=sys.stderr, flush=True)
+
+    try:
+        log("opening database")
+        database = ViewerDatabase(DATABASE_PATH)
+        log("syncing sources")
+        import_stats = database.sync_sources(DATA_DIR)
+        if import_stats["imported_sources"] or import_stats["rows_added"]:
+            log(f"imported {import_stats['imported_sources']} sources, "
+                f"{import_stats['rows_added']} observations")
+        log("scanning Cardputer volumes")
+        pending_cardputer_files = database.pending_files(
+            find_wardriving_files(timeout=VOLUME_SCAN_TIMEOUT))
+        if pending_cardputer_files:
+            log(f"found {len(pending_cardputer_files)} new Cardputer files")
+        log("loading observations")
+        decisions = database.load_decisions()
+        records, track, outlier_records = _prepare_records(
+            database.load_dataframe(), decisions)
+        log(f"prepared {len(records)} records")
+    except Exception as exc:
+        print(f"[viewer] Startup error: {exc!r}", file=sys.stderr, flush=True)
+        raise
 
     root_tk = tk.Tk()
     root_tk.geometry("1100x750")
